@@ -2,18 +2,23 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 
 import chromadb
 import numpy as np
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).resolve().with_name(".env"))
 
 API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 _chroma = chromadb.PersistentClient(path="./chroma_db")
 collection = _chroma.get_or_create_collection("gapfinder_chunks")
+
+
+class GeminiRequestError(RuntimeError):
+    pass
 
 
 def embedding(text: str):
@@ -74,10 +79,24 @@ def citations(hits):
 
 
 def ai_status():
+    if not API_KEY:
+        return {
+            "configured": False,
+            "model": None,
+            "message": "Gemini API key is missing. Set GEMINI_API_KEY in backend/.env to enable AI features.",
+        }
+    try:
+        from google import genai
+    except ImportError:
+        return {
+            "configured": True,
+            "model": MODEL,
+            "message": "GEMINI_API_KEY is set, but the Google GenAI SDK is unavailable. Install backend requirements.",
+        }
     return {
-        "configured": bool(API_KEY),
-        "model": MODEL if API_KEY else None,
-        "message": "Gemini API key is configured." if API_KEY else "Gemini API key is missing. Set GEMINI_API_KEY in backend/.env to enable AI features.",
+        "configured": True,
+        "model": MODEL,
+        "message": "Gemini API key is configured.",
     }
 
 
@@ -85,28 +104,41 @@ def missing_context_message():
     return "I couldn't find sufficient information in your uploaded study materials to answer this confidently."
 
 
-def generate_json(prompt: str):
+def _generate_content(prompt: str):
     if not API_KEY:
         return None
     try:
         from google import genai
         client = genai.Client(api_key=API_KEY)
-        response = client.models.generate_content(model=MODEL, contents=prompt)
+    except ImportError:
+        raise GeminiRequestError("Google GenAI SDK is unavailable. Install backend requirements.") from None
+    except Exception as exc:
+        raise GeminiRequestError(f"Gemini client initialization failed ({type(exc).__name__}).") from None
+
+    try:
+        return client.models.generate_content(model=MODEL, contents=prompt)
+    except Exception as exc:
+        raise GeminiRequestError(f"Gemini request failed ({type(exc).__name__}).") from None
+
+
+def generate_json(prompt: str):
+    response = _generate_content(prompt)
+    if response is None:
+        return None
+    try:
         raw = (response.text or "").strip()
         raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.I)
         raw = re.sub(r"```\s*$", "", raw)
         return json.loads(raw)
-    except Exception:
-        return None
+    except (AttributeError, TypeError, json.JSONDecodeError):
+        raise GeminiRequestError("Gemini returned invalid JSON.") from None
 
 
 def generate_text(prompt: str):
-    if not API_KEY:
+    response = _generate_content(prompt)
+    if response is None:
         return None
     try:
-        from google import genai
-        client = genai.Client(api_key=API_KEY)
-        response = client.models.generate_content(model=MODEL, contents=prompt)
         return (response.text or "").strip()
-    except Exception:
-        return None
+    except AttributeError:
+        raise GeminiRequestError("Gemini returned an invalid text response.") from None

@@ -5,8 +5,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -14,7 +15,7 @@ import models
 from auth import ensure_demo_student, get_current_student, create_token, verify_password
 from database import Base, engine, ensure_sqlite_compatibility, get_db
 from ingestion import UPLOAD_EXTENSIONS, chunk_pages, extract_text, sha256_file
-from rag_engine import ai_status, citations, generate_json, generate_text, index_chunk, missing_context_message, retrieve
+from rag_engine import GeminiRequestError, ai_status, citations, generate_json, generate_text, index_chunk, missing_context_message, retrieve
 
 ensure_sqlite_compatibility()
 Base.metadata.create_all(bind=engine)
@@ -29,6 +30,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(GeminiRequestError)
+async def handle_gemini_request_error(request: Request, exc: GeminiRequestError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
 class LoginRequest(BaseModel):
